@@ -14,20 +14,25 @@ namespace Fusonic.Extensions.Email;
 public static class ContainerExtensions
 {
     /// <summary>
-    /// Registers the components for sending emails.
-    ///
-    /// Note: You need to register ViewLocalization as well as the HtmlRenderer in your services.
-    /// Example:
-    /// <code>
-    /// services.AddScoped{HtmlRenderer}(); 
-    /// services.AddLocalization(options => options.ResourcesPath = "Resources/Localization");
-    ///
-    /// services.AddMvc(options => options.Filters.Add(typeof(ExceptionFilter)))
-    ///         .AddViewLocalization(LanguageViewLocationExpanderFormat.Suffix);
-    /// </code>
+    /// Registers the components for sending emails with Razor views and Razor components.
+    /// Requires the framework services of both template types, see <see cref="RegisterEmail(Container, Action{EmailOptions}, EmailTemplates)"/>.
     /// </summary>
     public static void RegisterEmail(this Container container, Action<EmailOptions> configure)
+        => container.RegisterEmail(configure, EmailTemplates.All);
+
+    /// <summary>
+    /// Registers the components for sending emails with the given template types.
+    /// Required framework services, cross-wired from the <c>IServiceCollection</c>:
+    /// <list type="bullet">
+    /// <item><see cref="EmailTemplates.RazorViews"/>: MVC with view localization, e.g. <c>services.AddRazorPages().AddViewLocalization()</c>.</item>
+    /// <item><see cref="EmailTemplates.RazorComponents"/>: <c>services.AddScoped&lt;HtmlRenderer&gt;()</c>.</item>
+    /// <item>Both: <c>services.AddLocalization()</c>.</item>
+    /// </list>
+    /// </summary>
+    public static void RegisterEmail(this Container container, Action<EmailOptions> configure, EmailTemplates templates)
     {
+        EmailTemplatesValidation.Validate(templates);
+
         var options = new EmailOptions();
         configure(options);
         options.Validate();
@@ -36,14 +41,20 @@ public static class ContainerExtensions
 
         container.RegisterInstance(new CssInliner(options));
 
-        container.RegisterInstance(container.GetInstance<IViewLocalizer>);
         container.RegisterInstance(container.GetInstance<IStringLocalizerFactory>);
 
-        container.Register<IRazorViewRenderingService, RazorViewRenderingService>();
-        container.Register<IBlazorRenderingService, BlazorRenderingService>();
+        if (templates.HasFlag(EmailTemplates.RazorViews))
+        {
+            container.RegisterInstance(container.GetInstance<IViewLocalizer>);
+            container.Register<IRazorViewRenderingService, RazorViewRenderingService>();
+            container.Collection.Append<IEmailRenderingService, RazorEmailRenderingService>();
+        }
 
-        container.Collection.Append<IEmailRenderingService, RazorEmailRenderingService>();
-        container.Collection.Append<IEmailRenderingService, BlazorEmailRenderingService>();
+        if (templates.HasFlag(EmailTemplates.RazorComponents))
+        {
+            container.Register<IBlazorRenderingService, BlazorRenderingService>();
+            container.Collection.Append<IEmailRenderingService, BlazorEmailRenderingService>();
+        }
 
         container.Register<ISmtpClient, SmtpClient>();
         container.Collection.Append<IEmailAttachmentResolver, FileAttachmentResolver>(Lifestyle.Singleton);

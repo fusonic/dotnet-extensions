@@ -13,6 +13,7 @@ Renders emails from Razor views (`.cshtml`) or Razor components (`.razor`) and s
     - [Prerequisites](#prerequisites)
     - [Microsoft.Extensions.DependencyInjection](#microsoftextensionsdependencyinjection)
     - [SimpleInjector](#simpleinjector)
+    - [Template types](#template-types)
     - [Options](#options)
   - [Send an email](#send-an-email)
     - [Sending in the background](#sending-in-the-background)
@@ -44,6 +45,14 @@ services.AddScoped<HtmlRenderer>();             // Microsoft.AspNetCore.Componen
 
 `AddMvc()` or `AddControllersWithViews()` work as well, as long as view localization is enabled.
 
+If you only use one template type, pass it to `AddEmail`/`RegisterEmail` (see [Template types](#template-types)) and register only its framework services:
+
+| `EmailTemplates` | Framework services |
+|---|---|
+| `All` (default) | all of the above |
+| `RazorViews` | `AddLogging`, `AddLocalization`, `AddRazorPages().AddViewLocalization()` |
+| `RazorComponents` | `AddLogging`, `AddLocalization`, `AddScoped<HtmlRenderer>()` (no MVC needed, e.g. in Blazor apps) |
+
 The package also needs an `IMediator` from [Fusonic.Extensions.Mediator](https://github.com/fusonic/dotnet-extensions/blob/main/docs/Mediator/README.md) to send `SendEmail`.
 
 ### Microsoft.Extensions.DependencyInjection
@@ -61,7 +70,7 @@ services.AddEmail(options => configuration.GetSection("Email").Bind(options));
 
 ### SimpleInjector
 
-`RegisterEmail` resolves `IViewLocalizer` and `IStringLocalizerFactory` from the container, so the framework services must be cross-wired:
+`RegisterEmail` resolves `IStringLocalizerFactory` (and `IViewLocalizer` for Razor views) from the container, so the framework services must be cross-wired:
 
 ```cs
 using Fusonic.Extensions.Email;
@@ -76,6 +85,20 @@ app.Services.UseSimpleInjector(container);
 ```
 
 `RegisterEmail` registers the `SendEmail` handler itself; you don't need to pass the email assembly to `RegisterMediator`. With the out-of-band decorators of Hangfire, call `RegisterEmail` after `RegisterOutOfBandDecorators`.
+
+### Template types
+
+By default both template types are registered, so the framework services of both are required. Pass `EmailTemplates.RazorViews` or `EmailTemplates.RazorComponents` to register only one:
+
+```cs
+// Blazor app without MVC: only Razor components
+services.AddEmail(options => configuration.GetSection("Email").Bind(options), EmailTemplates.RazorComponents);
+
+// SimpleInjector
+container.RegisterEmail(options => configuration.GetSection("Email").Bind(options), EmailTemplates.RazorComponents);
+```
+
+Sending a model of a template type that is not registered fails with an `InvalidOperationException` ("No email rendering service registered for view model.").
 
 ### Options
 

@@ -13,20 +13,25 @@ namespace Fusonic.Extensions.Email;
 public static class ServiceCollectionExtensions
 {
     /// <summary>
-    /// Registers the components for sending emails using Microsoft.Extensions.DependencyInjection.
-    ///
-    /// Note: You need to register ViewLocalization as well as the HtmlRenderer in your services.
-    /// Example:
-    /// <code>
-    /// services.AddScoped{HtmlRenderer}(); 
-    /// services.AddLocalization(options => options.ResourcesPath = "Resources/Localization");
-    ///
-    /// services.AddMvc(options => options.Filters.Add(typeof(ExceptionFilter)))
-    ///         .AddViewLocalization(LanguageViewLocationExpanderFormat.Suffix);
-    /// </code>
+    /// Registers the components for sending emails with Razor views and Razor components using Microsoft.Extensions.DependencyInjection.
+    /// Requires the framework services of both template types, see <see cref="AddEmail(IServiceCollection, Action{EmailOptions}, EmailTemplates)"/>.
     /// </summary>
     public static IServiceCollection AddEmail(this IServiceCollection services, Action<EmailOptions> configure)
+        => services.AddEmail(configure, EmailTemplates.All);
+
+    /// <summary>
+    /// Registers the components for sending emails with the given template types using Microsoft.Extensions.DependencyInjection.
+    /// Required framework services:
+    /// <list type="bullet">
+    /// <item><see cref="EmailTemplates.RazorViews"/>: MVC with view localization, e.g. <c>services.AddRazorPages().AddViewLocalization()</c>.</item>
+    /// <item><see cref="EmailTemplates.RazorComponents"/>: <c>services.AddScoped&lt;HtmlRenderer&gt;()</c>.</item>
+    /// <item>Both: <c>services.AddLocalization()</c>.</item>
+    /// </list>
+    /// </summary>
+    public static IServiceCollection AddEmail(this IServiceCollection services, Action<EmailOptions> configure, EmailTemplates templates)
     {
+        EmailTemplatesValidation.Validate(templates);
+
         var options = new EmailOptions();
         configure(options);
         options.Validate();
@@ -34,13 +39,18 @@ public static class ServiceCollectionExtensions
         services.AddSingleton(options);
         services.AddSingleton(new CssInliner(options));
 
-        services.AddScoped<Func<IViewLocalizer>>(sp => sp.GetRequiredService<IViewLocalizer>);
+        if (templates.HasFlag(EmailTemplates.RazorViews))
+        {
+            services.AddScoped<Func<IViewLocalizer>>(sp => sp.GetRequiredService<IViewLocalizer>);
+            services.AddScoped<IRazorViewRenderingService>(sp => ActivatorUtilities.CreateInstance<RazorViewRenderingService>(sp, new CurrentServiceScope(sp)));
+            services.TryAddEnumerable(ServiceDescriptor.Scoped<IEmailRenderingService, RazorEmailRenderingService>());
+        }
 
-        services.AddScoped<IRazorViewRenderingService>(sp => ActivatorUtilities.CreateInstance<RazorViewRenderingService>(sp, new CurrentServiceScope(sp)));
-        services.AddScoped<IBlazorRenderingService, BlazorRenderingService>();
-
-        services.TryAddEnumerable(ServiceDescriptor.Scoped<IEmailRenderingService, RazorEmailRenderingService>());
-        services.TryAddEnumerable(ServiceDescriptor.Scoped<IEmailRenderingService, BlazorEmailRenderingService>());
+        if (templates.HasFlag(EmailTemplates.RazorComponents))
+        {
+            services.AddScoped<IBlazorRenderingService, BlazorRenderingService>();
+            services.TryAddEnumerable(ServiceDescriptor.Scoped<IEmailRenderingService, BlazorEmailRenderingService>());
+        }
 
         services.AddScoped<ISmtpClient, SmtpClient>();
         services.TryAddEnumerable(ServiceDescriptor.Singleton<IEmailAttachmentResolver, FileAttachmentResolver>());
