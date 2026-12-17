@@ -10,8 +10,9 @@ dotnet add package Fusonic.Extensions.EntityFrameworkCore
   - [Query extensions](#query-extensions)
   - [HasIndex](#hasindex)
   - [Conventions](#conventions)
+  - [Breaking migrations](#breaking-migrations)
 
-All types are in the namespace `Fusonic.Extensions.EntityFrameworkCore`.
+All types are in the namespace `Fusonic.Extensions.EntityFrameworkCore`, except those for [breaking migrations](#breaking-migrations), which are in `Fusonic.Extensions.EntityFrameworkCore.Migrations`.
 
 **At a glance**
 
@@ -20,6 +21,7 @@ All types are in the namespace `Fusonic.Extensions.EntityFrameworkCore`.
 | [Query extensions](#query-extensions) | Query entities that must exist; throw `EntityNotFoundException` instead of returning `null` |
 | [HasIndex](#hasindex) | Create a composite index from property expressions |
 | [Conventions](#conventions) | `NoActionDeleteConvention`: `NO ACTION` instead of `CASCADE` on foreign keys |
+| [Breaking migrations](#breaking-migrations) | Find pending migrations that the running version of the application cannot cope with |
 
 ## Query extensions
 
@@ -68,6 +70,46 @@ protected override void ConfigureConventions(ModelConfigurationBuilder configura
     configurationBuilder.Conventions.Add(static _ => new NoActionDeleteConvention());
 }
 ```
+
+## Breaking migrations
+
+If migrations are applied while the previous version of the application is still running, they must be compatible with that version. `GetPendingBreakingMigrationsAsync` returns the class names of the pending migrations that are not, so a deployment can stop the running version first. It only reads from the database and applies nothing. It requires a relational database provider.
+
+```cs
+using Fusonic.Extensions.EntityFrameworkCore.Migrations;
+using Microsoft.EntityFrameworkCore;
+
+var breaking = await dbContext.Database.GetPendingBreakingMigrationsAsync(cancellationToken);
+if (breaking.Count > 0 && !args.Contains("--allow-breaking"))
+{
+    Console.WriteLine($"Breaking migrations pending, nothing applied: {string.Join(", ", breaking)}");
+    return 2;
+}
+
+await dbContext.Database.MigrateAsync(cancellationToken);
+return 0;
+```
+
+A migration is breaking if its `Up` method
+
+- drops or renames a table or a column,
+- or changes a nullable column to not nullable,
+
+or if the migration class has the `BreakingMigrationAttribute`. Other changes are not detected, for example raw SQL or a changed column type. Add the attribute when such a change breaks the running version:
+
+```cs
+using Fusonic.Extensions.EntityFrameworkCore.Migrations;
+using Microsoft.EntityFrameworkCore.Migrations;
+
+[BreakingMigration]
+public partial class RenameOrderStatus : Migration
+{
+    protected override void Up(MigrationBuilder migrationBuilder)
+        => migrationBuilder.Sql("UPDATE orders SET status = 'completed' WHERE status = 'done'");
+}
+```
+
+All migrations are pending on a new database, so old breaking migrations are returned there as well.
 
 ---
 
