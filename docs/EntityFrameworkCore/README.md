@@ -11,6 +11,7 @@ dotnet add package Fusonic.Extensions.EntityFrameworkCore
   - [HasIndex](#hasindex)
   - [Conventions](#conventions)
   - [Breaking migrations](#breaking-migrations)
+    - [DatabaseMigrator](#databasemigrator)
 
 All types are in the namespace `Fusonic.Extensions.EntityFrameworkCore`, except those for [breaking migrations](#breaking-migrations), which are in `Fusonic.Extensions.EntityFrameworkCore.Migrations`.
 
@@ -21,7 +22,7 @@ All types are in the namespace `Fusonic.Extensions.EntityFrameworkCore`, except 
 | [Query extensions](#query-extensions) | Query entities that must exist; throw `EntityNotFoundException` instead of returning `null` |
 | [HasIndex](#hasindex) | Create a composite index from property expressions |
 | [Conventions](#conventions) | `NoActionDeleteConvention`: `NO ACTION` instead of `CASCADE` on foreign keys |
-| [Breaking migrations](#breaking-migrations) | Find pending migrations that the running version of the application cannot cope with |
+| [Breaking migrations](#breaking-migrations) | Find pending migrations that the running version of the application cannot cope with, and apply migrations before a deployment |
 
 ## Query extensions
 
@@ -77,17 +78,8 @@ If migrations are applied while the previous version of the application is still
 
 ```cs
 using Fusonic.Extensions.EntityFrameworkCore.Migrations;
-using Microsoft.EntityFrameworkCore;
 
-var breaking = await dbContext.Database.GetPendingBreakingMigrationsAsync(cancellationToken);
-if (breaking.Count > 0 && !args.Contains("--allow-breaking"))
-{
-    Console.WriteLine($"Breaking migrations pending, nothing applied: {string.Join(", ", breaking)}");
-    return 2;
-}
-
-await dbContext.Database.MigrateAsync(cancellationToken);
-return 0;
+IReadOnlyList<string> breaking = await dbContext.Database.GetPendingBreakingMigrationsAsync(cancellationToken);
 ```
 
 A migration is breaking if its `Up` method
@@ -110,6 +102,46 @@ public partial class RenameOrderStatus : Migration
 ```
 
 All migrations are pending on a new database, so old breaking migrations are returned there as well.
+
+### DatabaseMigrator
+
+`DatabaseMigrator.RunAsync` applies the pending migrations from a console application that runs before the new version is deployed, e.g. as a Kubernetes job, and returns its exit code:
+
+| Exit code | Constant | Meaning |
+|---|---|---|
+| 0 | `DatabaseMigrator.Migrated` | All pending migrations are applied, or none were pending |
+| 1 | `DatabaseMigrator.Failed` | An exception occurred. It is logged as critical with the message "Migration failed" |
+| 2 | `DatabaseMigrator.BreakingMigrationsPending` | A pending migration is breaking and `allowBreaking` is `false`. Nothing was applied |
+
+`DatabaseMigrator` itself only applies migrations or refuses to. What to do with the exit code is up to your deployment. For example, a deployment that runs the console application before every rollout could:
+
+1. Run it without `allowBreaking`, while the previous version keeps running.
+2. On exit code 0, roll out the new version without downtime.
+3. On exit code 2, stop the previous version, run the console application again with `allowBreaking: true`, then roll out the new version.
+4. On exit code 1, abort and keep the previous version running.
+
+A console application for this, which needs `Microsoft.Extensions.Hosting` and the database provider:
+
+```cs
+using Fusonic.Extensions.EntityFrameworkCore.Migrations;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging;
+
+var builder = Host.CreateApplicationBuilder(args);
+using var host = builder.Build();
+var loggerFactory = host.Services.GetRequiredService<ILoggerFactory>();
+var logger = loggerFactory.CreateLogger("Migrations");
+
+await using var dbContext = new AppDbContext(
+    new DbContextOptionsBuilder<AppDbContext>()
+        .UseNpgsql(builder.Configuration.GetConnectionString("Database"))
+        .UseLoggerFactory(loggerFactory)
+        .Options);
+
+return await DatabaseMigrator.RunAsync(dbContext, args.Contains("--allow-breaking"), logger);
+```
 
 ---
 
